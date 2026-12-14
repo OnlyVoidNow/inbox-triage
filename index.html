@@ -5,31 +5,103 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Входящие заявки</title>
   <style>
-    body { max-width: 40rem; margin: 2rem auto; padding: 0 1rem; font: 1rem/1.5 system-ui, sans-serif; }
-    textarea { box-sizing: border-box; display: block; width: 100%; margin: .5rem 0; padding: .5rem; font: inherit; }
-    button { padding: .4rem .8rem; font: inherit; }
-    pre { white-space: pre-wrap; }
+    body { max-width: 41rem; margin: 4rem auto; padding: 0 1.2rem; color: #172f36; font: 1rem/1.5 system-ui, sans-serif; }
+    h1 { margin: 0; font-size: clamp(1.6rem, 5vw, 2rem); letter-spacing: -.03em; }
+    p { margin: .4rem 0 0; }
+    header p { color: #48606a; }
+    form { margin: 2rem 0 1.5rem; }
+    label, strong { font-weight: 650; }
+    textarea, button { border-radius: .5rem; font: inherit; }
+    textarea { box-sizing: border-box; display: block; width: 100%; margin: .5rem 0 1rem; padding: .85rem; border: 1px solid #8a9fa5; resize: vertical; }
+    textarea[aria-invalid="true"] { border-color: #b2341c; }
+    button { padding: .65rem 1.2rem; background: #006859; color: white; border: 0; cursor: pointer; font-weight: 600; }
+    button:hover { background: #005245; }
+    :focus-visible { outline: 3px solid #007b70; outline-offset: 3px; }
+    #result:not(:empty) { padding: 1rem; border-radius: .5rem; background: #edf4f6; }
+    #result[data-state="manual"] { background: #fff3da; color: #684205; }
+    #result[data-state="invalid"] { background: #fff0ec; color: #932a14; }
+    #result p { white-space: pre-wrap; overflow-wrap: anywhere; }
   </style>
 </head>
 <body>
-  <h1>Входящие заявки</h1>
-  <form>
-    <label for="message">Текст заявки</label>
-    <textarea id="message" rows="4"></textarea>
-    <button type="submit">Разобрать заявку</button>
-  </form>
-  <pre id="result" aria-live="polite"></pre>
+  <main>
+    <header>
+      <h1>Входящие заявки</h1>
+      <p>Проверьте тему и черновик ответа. Клиенту ничего не отправляется.</p>
+    </header>
+    <form>
+      <label for="message">Текст заявки</label>
+      <textarea id="message" rows="5" aria-describedby="result" placeholder="Например, когда доставят заказ?"></textarea>
+      <button type="submit">Разобрать заявку</button>
+    </form>
+    <div id="result" role="status" aria-live="polite" aria-atomic="true"></div>
+  </main>
   <script type="module">
     const form = document.querySelector("form");
+    const message = document.querySelector("#message");
     const result = document.querySelector("#result");
+    const topics = { delivery: "Доставка", pricing: "Цена", other: "Другое" };
+    let active;
+
+    function show(state, title, detail) {
+      const heading = document.createElement("strong");
+      heading.textContent = title;
+      result.dataset.state = state;
+      result.replaceChildren(heading);
+      if (detail) {
+        const paragraph = document.createElement("p");
+        paragraph.textContent = detail;
+        result.append(paragraph);
+      }
+    }
+
+    function invalidInput() {
+      show("invalid", "Введите текст заявки.");
+      message.setAttribute("aria-invalid", "true");
+      message.focus();
+    }
+
+    function manualReview() {
+      show("manual", "Нужен ручной разбор", "Не удалось подготовить черновик. Проверьте заявку и составьте ответ вручную.");
+    }
+
+    function reset() {
+      active?.abort();
+      active = undefined;
+      message.removeAttribute("aria-invalid");
+      result.replaceChildren();
+    }
+
+    message.addEventListener("input", reset);
     form.addEventListener("submit", async (event) => {
       event.preventDefault();
-      const reply = await fetch("/api/triage", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ text: document.querySelector("#message").value }),
-      });
-      result.textContent = JSON.stringify(await reply.json(), null, 2);
+      reset();
+      const text = message.value.trim();
+      if (!text) return invalidInput();
+
+      const request = new AbortController();
+      active = request;
+      show("loading", "Разбираем заявку…");
+      try {
+        const reply = await fetch("/api/triage", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ text }),
+          signal: request.signal,
+        });
+        const data = await reply.json();
+        if (active !== request) return;
+        if (reply.status === 400 && data?.status === "invalid_input") return invalidInput();
+        if (!reply.ok || data?.status !== "ready" || !Object.hasOwn(topics, data.topic)
+            || typeof data.draft !== "string" || !data.draft.trim()) {
+          return manualReview();
+        }
+        show("ready", "Тема: " + topics[data.topic], "Черновик ответа\n" + data.draft);
+      } catch {
+        if (active === request) manualReview();
+      } finally {
+        if (active === request) active = undefined;
+      }
     });
   </script>
 </body>
